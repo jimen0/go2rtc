@@ -47,6 +47,7 @@ type Client struct {
 
 	// stream reader state, shared by probe and Handle
 	reader  *multipart.Reader
+	timeout *core.TimeoutReader
 	demux   *mpegts.Demuxer
 	part    *bytes.Reader
 	convert func([]byte) []byte
@@ -218,6 +219,17 @@ func (c *Client) SetupStream() (err error) {
 
 // Handle - first run will be in probe state
 func (c *Client) Handle() error {
+	// A camera can stop sending without closing the connection, for example
+	// when a battery camera sleeps. A backchannel-only connection gets no
+	// data at all, so set the timeout only when a stream was requested.
+	if c.session1 != "" {
+		if c.reader == nil {
+			c.timeout = core.NewTimeoutReader(c.conn1, 0)
+			c.reader = multipart.NewReader(c.timeout, "--device-stream-boundary--")
+		}
+		c.timeout.Timeout = core.ConnDeadline
+	}
+
 	for {
 		// packets read during the probe go first
 		pkt := c.packets.Pop()
@@ -243,7 +255,9 @@ func (c *Client) Handle() error {
 // continue reading the same stream.
 func (c *Client) readPacket() (*rtp.Packet, error) {
 	if c.reader == nil {
-		c.reader = multipart.NewReader(c.conn1, "--device-stream-boundary--")
+		// no timeout until Handle, probe sets its own deadline
+		c.timeout = core.NewTimeoutReader(c.conn1, 0)
+		c.reader = multipart.NewReader(c.timeout, "--device-stream-boundary--")
 		c.demux = mpegts.NewDemuxer()
 	}
 
